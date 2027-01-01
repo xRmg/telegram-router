@@ -28,6 +28,7 @@ class _FakeMessage:
     def __init__(self, chat_id: int, text: str = "") -> None:
         self.chat = _FakeChat(chat_id)
         self.text = text
+        self.forward_origin = None
         self.message_id = 1
 
 

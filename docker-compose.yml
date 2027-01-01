@@ -19,6 +19,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
+    networks:
+      default:
+        aliases:
+          - telegram-redis
 
   proxy:
     build: .
@@ -54,3 +59,7 @@ services:
 
 volumes:
   redis-data:
+
+networks:
+  default:
+    name: telegram-router

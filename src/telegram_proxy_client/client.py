@@ -5,6 +5,8 @@ import contextlib
 import json
 import logging
 import os
+import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -19,9 +21,11 @@ from telegram_proxy.config import (
 )
 from telegram_proxy.keys import (
     CAPABILITIES_CHANGED_CHANNEL,
-    OUTGOING_CHANNEL,
+    OUTBOX_MAX_LENGTH,
+    OUTBOX_STREAM,
     capabilities_key,
     command_channel,
+    receipt_key,
 )
 
 Handler = Callable[[dict[str, Any]], Awaitable[str | None]]
@@ -151,9 +155,33 @@ class ServiceClient:
         finally:
             await self._redis.aclose()
 
-    async def push(self, text: str, level: str = "info") -> None:
-        payload = {"service_id": self._service_id, "text": text, "level": level}
-        await self._redis.publish(OUTGOING_CHANNEL, json.dumps(payload))
+    async def push(
+        self,
+        text: str,
+        level: str = "info",
+        *,
+        message_id: str | None = None,
+        expires_in: float | None = None,
+    ) -> str:
+        message_id = message_id or uuid.uuid4().hex
+        payload: dict[str, Any] = {
+            "service_id": self._service_id,
+            "text": text,
+            "level": level,
+            "message_id": message_id,
+        }
+        if expires_in is not None:
+            payload["expires_at"] = time.time() + expires_in
+        await self._enqueue(payload)
+        return message_id
+
+    async def receipt(self, message_id: str) -> str | None:
+        return await self._redis.get(receipt_key(self._service_id, message_id))
+
+    async def _enqueue(self, payload: dict[str, Any]) -> None:
+        await self._redis.xadd(
+            OUTBOX_STREAM, {"data": json.dumps(payload)}, maxlen=OUTBOX_MAX_LENGTH
+        )
 
     async def _register(self) -> None:
         await self._redis.set(
@@ -205,4 +233,4 @@ class ServiceClient:
             "status": status,
             "text": text,
         }
-        await self._redis.publish(OUTGOING_CHANNEL, json.dumps(payload))
+        await self._enqueue(payload)

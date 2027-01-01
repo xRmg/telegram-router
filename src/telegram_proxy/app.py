@@ -23,6 +23,8 @@ from .router import Router
 async def run(config: Config) -> None:
     logger = logging.getLogger("telegram_proxy")
     redis = Redis.from_url(config.redis_url, decode_responses=True)
+    if "@" not in config.redis_url:
+        logger.warning("redis_without_password")
 
     # Resolve the owner chat id: env var wins; fall back to Redis-persisted value.
     owner_chat_id = config.telegram_owner_chat_id

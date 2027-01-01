@@ -1,6 +1,7 @@
 import json
+import time
 
-from telegram_proxy.keys import CAPABILITIES_CHANGED_CHANNEL, OUTGOING_CHANNEL, capabilities_key
+from telegram_proxy.keys import CAPABILITIES_CHANGED_CHANNEL, OUTBOX_STREAM, capabilities_key
 from telegram_proxy_client import Parameter, ServiceClient
 
 
@@ -24,6 +25,10 @@ def capture_publish(redis):
 
     redis.publish = fake_publish
     return published
+
+
+async def queued(redis):
+    return [json.loads(fields["data"]) for _, fields in await redis.xrange(OUTBOX_STREAM)]
 
 
 async def test_capability_payload_shape(redis):
@@ -100,13 +105,10 @@ async def test_handle_command_ok_reply(redis):
     async def lights_on(parameters):
         return f"on {parameters['room']}"
 
-    published = capture_publish(redis)
     await client._handle_command(
         json.dumps({"request_id": "a1b2c3", "command": "lights_on", "parameters": {"room": "x"}})
     )
-    channel, raw = published[0]
-    assert channel == OUTGOING_CHANNEL
-    reply = json.loads(raw)
+    [reply] = await queued(redis)
     assert reply == {
         "service_id": "home-automation",
         "request_id": "a1b2c3",
@@ -122,45 +124,50 @@ async def test_handle_command_error_reply(redis):
     async def boom(parameters):
         raise RuntimeError("kaboom")
 
-    published = capture_publish(redis)
     await client._handle_command(
         json.dumps({"request_id": "r", "command": "boom", "parameters": {}})
     )
-    reply = json.loads(published[0][1])
+    [reply] = await queued(redis)
     assert reply["status"] == "error"
     assert "kaboom" in reply["text"]
 
 
 async def test_handle_unknown_command(redis):
     client = make_client(redis)
-    published = capture_publish(redis)
     await client._handle_command(
         json.dumps({"request_id": "r", "command": "nope", "parameters": {}})
     )
-    reply = json.loads(published[0][1])
+    [reply] = await queued(redis)
     assert reply["status"] == "error"
     assert "unknown command" in reply["text"]
 
 
 async def test_handle_bad_payload_ignored(redis):
     client = make_client(redis)
-    published = capture_publish(redis)
     await client._handle_command("not json")
-    assert published == []
+    assert await queued(redis) == []
 
 
-async def test_push_publishes_without_request_id(redis):
+async def test_push_is_queued_and_has_an_id(redis):
     client = make_client(redis)
-    published = capture_publish(redis)
-    await client.push("Order filled", level="warning")
-    channel, raw = published[0]
-    assert channel == OUTGOING_CHANNEL
-    message = json.loads(raw)
-    assert message == {
-        "service_id": "home-automation",
-        "text": "Order filled",
-        "level": "warning",
-    }
+    message_id = await client.push("Order filled", level="warning")
+    assert await queued(redis) == [
+        {
+            "service_id": "home-automation",
+            "text": "Order filled",
+            "level": "warning",
+            "message_id": message_id,
+        }
+    ]
+    assert await client.receipt(message_id) is None
+
+
+async def test_push_can_expire_and_keep_its_id(redis):
+    client = make_client(redis)
+    before = time.time()
+    assert await client.push("Overview", message_id="agenda-1", expires_in=60) == "agenda-1"
+    [message] = await queued(redis)
+    assert before + 59 < message["expires_at"] < time.time() + 61
 
 
 async def test_sdk_injects_redis_password(redis, monkeypatch):

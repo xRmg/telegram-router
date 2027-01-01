@@ -76,6 +76,10 @@ class _FakeProxyBot:
         pass
 
 
+class _FakeMenuUpdater(_FakeProxyBot):
+    pass
+
+
 def _patch_run_dependencies(monkeypatch, redis) -> None:
     monkeypatch.setattr(app.Redis, "from_url", lambda *_args, **_kwargs: _RedisAdapter(redis))
     monkeypatch.setattr(app, "Bot", _FakeBot)
@@ -85,6 +89,7 @@ def _patch_run_dependencies(monkeypatch, redis) -> None:
     monkeypatch.setattr(app, "Router", _FakeRouter)
     monkeypatch.setattr(app, "OutgoingRelay", _FakeOutgoingRelay)
     monkeypatch.setattr(app, "ProxyBot", _FakeProxyBot)
+    monkeypatch.setattr(app, "MenuUpdater", _FakeMenuUpdater)
 
 
 async def test_run_clears_invalid_owner_chat_id_from_redis(redis, monkeypatch, caplog):

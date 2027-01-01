@@ -115,6 +115,16 @@ class Capability(BaseModel):
                 raise ValueError("parameter name 'confidence' is reserved")
         return self
 
+    def slash_command(self, command: CommandSpec) -> str:
+        return f"/{self.prefix}_{command.name}".replace("-", "_").casefold()
+
+    def example(self, command: CommandSpec) -> str:
+        usage = command.usage or command.name
+        name, _, arguments = usage.partition(" ")
+        if name.casefold() != command.name.casefold():
+            return f"/{self.prefix} {usage}"
+        return f"{self.slash_command(command)} {arguments}".rstrip()
+
     def command_by_name(self, name: str) -> CommandSpec | None:
         wanted = name.casefold()
         for command in self.commands:

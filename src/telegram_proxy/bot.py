@@ -288,7 +288,7 @@ class ProxyBot:
             for command in capability.commands:
                 suffix = " [confirm]" if command.confirm else ""
                 lines.append(
-                    f"  /{capability.prefix} {command.name}{suffix}: {command.description}"
+                    f"  {capability.slash_command(command)}{suffix}: {command.description}"
                 )
                 for param_name, spec in command.parameters.items():
                     required = "required" if spec.required else "optional"

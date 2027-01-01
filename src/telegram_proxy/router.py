@@ -29,10 +29,10 @@ UNSURE_MESSAGE = (
 )
 LLM_BUSY_MESSAGE = "Too many requests right now — try again in a minute."
 NO_SERVICES_MESSAGE = "No services with commands are registered yet."
-LLM_DISABLED_MESSAGE = "Free-text routing is not configured yet. Use /<prefix> <command> instead."
+LLM_DISABLED_MESSAGE = "Free-text routing is not configured yet. Use /<prefix>_<command> instead."
 EXTRACTION_UNAVAILABLE_MESSAGE = (
     "I know which service that is, but I can't read the details out of free text. "
-    "Use /<prefix> <command> key=value — /help shows the exact form."
+    "Use /<prefix>_<command> key=value — /help shows the exact form."
 )
 
 
@@ -227,6 +227,9 @@ class Router:
 
     async def _handle_explicit(self, explicit: ExplicitCommand) -> None:
         capability = self._registry.by_prefix(explicit.prefix)
+        if capability is None and (found := self._registry.by_slash_command(explicit.prefix)):
+            capability, spec = found
+            explicit = ExplicitCommand(capability.prefix, f"{spec.name} {explicit.rest}".strip())
         if capability is None:
             await self._notifier.send(f"Unknown service '/{explicit.prefix}'. Try /help.")
             return

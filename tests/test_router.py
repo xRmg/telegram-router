@@ -61,6 +61,51 @@ async def test_explicit_dispatch_publishes_command(redis, notifier):
     assert notifier.sent == []
 
 
+async def test_underscore_form_dispatches_the_same_command(redis, notifier):
+    await put_capability(redis, make_capability())
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/ha_lights_on room=living room")
+    await router.handle_text("/HA_lights_on@some_bot room=kitchen")
+    assert [json.loads(raw)["parameters"]["room"] for _, raw in published] == [
+        "living room",
+        "kitchen",
+    ]
+    assert {json.loads(raw)["command"] for _, raw in published} == {"lights_on"}
+
+
+async def test_underscore_form_with_hyphens(redis, notifier):
+    await put_capability(
+        redis, make_capability(prefix="my-home", commands=[{"name": "all-off"}])
+    )
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/my_home_all_off")
+    assert json.loads(published[0][1])["command"] == "all-off"
+
+
+async def test_underscore_form_still_asks_for_confirmation(redis, notifier):
+    await put_capability(redis, make_capability())
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/ha_lock_door")
+    assert published == []
+
+
+async def test_service_prefix_wins_over_underscore_form(redis, notifier):
+    await put_capability(redis, make_capability())
+    await put_capability(
+        redis,
+        make_capability(
+            service_id="other", prefix="ha_lock_door", commands=[{"name": "run"}]
+        ),
+    )
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/ha_lock_door")
+    assert published[0][0] == command_channel("other")
+
+
 async def test_explicit_unknown_prefix(redis, notifier):
     router, _ = await make_router(redis, notifier)
     capture_publish(redis)

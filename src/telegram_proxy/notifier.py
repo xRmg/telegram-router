@@ -21,7 +21,9 @@ class PermanentDeliveryError(DeliveryError):
 
 @runtime_checkable
 class Notifier(Protocol):
-    async def send(self, text: str, level: str = "info") -> int: ...
+    async def send(
+        self, text: str, level: str = "info", buttons: list[tuple[str, str]] | None = None
+    ) -> int: ...
 
     async def send_confirmation(self, text: str, confirmation_id: str) -> int: ...
 

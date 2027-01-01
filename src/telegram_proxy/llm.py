@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from openai import AsyncOpenAI
 
-from .commands import CommandParseError, validate_arguments
+from .commands import CommandParseError, validate_arguments, with_text
 from .config import Config
 from .decisions import (
     ABSENT_OPTION,
@@ -96,7 +96,7 @@ class ToolRouter:
                 tool_name = f"{capability.service_id}.{command.name}"
                 properties: dict[str, Any] = {}
                 required: list[str] = []
-                for name, spec in command.parameters.items():
+                for name, spec in command.model_parameters.items():
                     properties[name] = {"type": spec.type, "description": spec.description}
                     if spec.required:
                         required.append(name)
@@ -170,9 +170,11 @@ class ToolRouter:
             )
             if outcome is not None:
                 return outcome
-        elif not command.parameters:
+        elif not command.model_parameters:
             return RouteOutcome(
-                decision=_decision(service_id, command, {}, confidence, tool_name),
+                decision=_decision(
+                    service_id, command, with_text(command, {}, text), confidence, tool_name
+                ),
                 raw_response=raw_response,
             )
         if not self._config.chat_model_enabled:
@@ -202,9 +204,11 @@ class ToolRouter:
         raw_response: str,
         steps: list[RouteStep],
     ) -> RouteOutcome | None:
-        if not command.parameters:
+        if not command.model_parameters:
             return RouteOutcome(
-                decision=_decision(service_id, command, {}, confidence, tool_name),
+                decision=_decision(
+                    service_id, command, with_text(command, {}, text), confidence, tool_name
+                ),
                 raw_response=raw_response,
             )
         candidates, over_cap = build_candidates(text)
@@ -213,11 +217,11 @@ class ToolRouter:
             return None
         options_by_name = {
             name: (spec.enum if spec.enum is not None else candidates)
-            for name, spec in command.parameters.items()
+            for name, spec in command.model_parameters.items()
         }
         questions = {
             name: parameter_question(tool_name, name, spec, options_by_name[name])
-            for name, spec in command.parameters.items()
+            for name, spec in command.model_parameters.items()
         }
         try:
             data = await self._decisions_request(text, questions, "parameters", steps)
@@ -225,7 +229,7 @@ class ToolRouter:
             self._logger.warning("decision_model_call_failed", extra={"error": str(exc)})
             return None
         arguments: dict[str, Any] = {}
-        for name in command.parameters:
+        for name in command.model_parameters:
             choice, param_confidence = choice_answer(data, name)
             if choice is None or param_confidence < self._config.structured_decision_min_confidence:
                 self._log_fallback(tool_name, "low_confidence")
@@ -238,7 +242,7 @@ class ToolRouter:
             arguments[name] = choice
         extraction_response = json.dumps(data)
         try:
-            parameters = validate_arguments(command, arguments)
+            parameters = validate_arguments(command, with_text(command, arguments, text))
         except CommandParseError as exc:
             self._logger.warning(
                 "decision_invalid_arguments",
@@ -334,7 +338,7 @@ class ToolRouter:
             confidence = override_confidence
         service_id, command = target
         try:
-            parameters = validate_arguments(command, arguments)
+            parameters = validate_arguments(command, with_text(command, arguments, text))
         except CommandParseError as exc:
             self._logger.warning(
                 "llm_invalid_arguments",

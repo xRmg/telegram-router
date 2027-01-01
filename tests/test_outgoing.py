@@ -145,12 +145,12 @@ class FlakyNotifier(FakeNotifier):
         super().__init__()
         self.errors = list(errors)
 
-    async def send(self, text, level="info"):
+    async def send(self, text, level="info", buttons=None):
         if self.errors:
             error = self.errors.pop(0)
             if error is not None:
                 raise error
-        return await super().send(text, level)
+        return await super().send(text, level, buttons)
 
 
 @pytest.fixture

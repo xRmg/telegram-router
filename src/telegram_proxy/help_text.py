@@ -11,7 +11,7 @@ def build_configuration_text(config: Config, registry: CapabilityRegistry) -> st
     if not config.llm_enabled:
         lines.append("  Free-text routing: disabled (no LLM_API_KEY)")
         lines.append("")
-        lines.append("Explicit commands (/<prefix> <command>) still work.")
+        lines.append("Explicit commands (/<prefix>_<command>) still work.")
         return "\n".join(lines)
     lines.append(f"  Routing strategy: {config.routing_strategy}")
     free_text = config.llm_model if config.chat_model_enabled else f"{config.llm_model} (unused)"
@@ -76,9 +76,9 @@ def build_general_help(config: Config, registry: CapabilityRegistry) -> str:
             lines.append("    output only, no commands")
             continue
         for command in capability.commands:
-            lines.append(f"    /{capability.prefix} {command.usage or command.name}")
+            lines.append(f"    {capability.example(command)}")
     lines.append("")
-    lines.append("Tap an example to run it, or type /<prefix> <command> key=value.")
+    lines.append("Tap an example to run it, or type /<prefix>_<command> key=value.")
     lines.append("/help <service> shows one service; /capabilities shows every detail.")
     lines.append("/configured shows which models handle routing.")
     return "\n".join(lines)
@@ -104,7 +104,7 @@ def _render_service_help(
         return "\n".join(lines)
     for command in capability.commands:
         suffix = " [confirm]" if command.confirm else ""
-        lines.append(f"  /{capability.prefix} {command.usage or command.name}{suffix}")
+        lines.append(f"  {capability.example(command)}{suffix}")
         if command.description:
             lines.append(f"    {command.description}")
         for param_name, spec in command.parameters.items():

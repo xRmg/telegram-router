@@ -15,7 +15,7 @@ def capture_publish(redis):
 
     async def fake_publish(channel, message):
         published.append((channel, message))
-        return 0
+        return 1
 
     redis.publish = fake_publish
     return published
@@ -59,6 +59,51 @@ async def test_explicit_dispatch_publishes_command(redis, notifier):
     assert message["parameters"] == {"room": "kitchen"}
     assert message["request_id"]
     assert notifier.sent == []
+
+
+async def test_underscore_form_dispatches_the_same_command(redis, notifier):
+    await put_capability(redis, make_capability())
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/ha_lights_on room=living room")
+    await router.handle_text("/HA_lights_on@some_bot room=kitchen")
+    assert [json.loads(raw)["parameters"]["room"] for _, raw in published] == [
+        "living room",
+        "kitchen",
+    ]
+    assert {json.loads(raw)["command"] for _, raw in published} == {"lights_on"}
+
+
+async def test_underscore_form_with_hyphens(redis, notifier):
+    await put_capability(
+        redis, make_capability(prefix="my-home", commands=[{"name": "all-off"}])
+    )
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/my_home_all_off")
+    assert json.loads(published[0][1])["command"] == "all-off"
+
+
+async def test_underscore_form_still_asks_for_confirmation(redis, notifier):
+    await put_capability(redis, make_capability())
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/ha_lock_door")
+    assert published == []
+
+
+async def test_service_prefix_wins_over_underscore_form(redis, notifier):
+    await put_capability(redis, make_capability())
+    await put_capability(
+        redis,
+        make_capability(
+            service_id="other", prefix="ha_lock_door", commands=[{"name": "run"}]
+        ),
+    )
+    router, _ = await make_router(redis, notifier)
+    published = capture_publish(redis)
+    await router.handle_text("/ha_lock_door")
+    assert published[0][0] == command_channel("other")
 
 
 async def test_explicit_unknown_prefix(redis, notifier):
@@ -273,6 +318,7 @@ async def test_confirmation_unknown_id_expired(redis, notifier):
 async def test_confirmation_twice_expired(redis, notifier):
     await put_capability(redis, make_capability())
     router, _ = await make_router(redis, notifier)
+    capture_publish(redis)
     await router.handle_text("/ha lock_door")
     _, confirmation_id = notifier.confirmations[0]
     assert await router.handle_confirmation(confirmation_id, True) == "dispatched"
@@ -303,11 +349,14 @@ async def test_reply_after_timeout_sends_fallback(redis, notifier):
     await router.handle_text("/ha lights_on room=kitchen")
     request_id = json.loads(published[0][1])["request_id"]
     await asyncio.sleep(0.05)
-    assert notifier.sent[0][0] == "HA: no reply within 0.01s."
+    assert notifier.sent[0][0] == (
+        "HA: no reply yet after 0.01s. It will follow if it still arrives."
+    )
     reply = OutgoingMessage(
         service_id="home-automation",
         request_id=request_id,
         status="ok",
         text="late",
     )
+    assert await router.resolve_reply(reply) is True
     assert await router.resolve_reply(reply) is False

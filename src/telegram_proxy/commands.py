@@ -40,6 +40,8 @@ def parse_command(rest: str, capability: Capability) -> tuple[CommandSpec, dict[
     command = capability.command_by_name(head)
     if command is None:
         raise CommandParseError(f"unknown command '{head}'")
+    if command.text_parameter is not None:
+        return command, validate_arguments(command, with_text(command, {}, remainder.strip()))
     raw = _parse_pairs(remainder.strip())
     parameters = coerce_parameters(command, raw)
     return command, parameters
@@ -54,6 +56,12 @@ def coerce_parameters(command: CommandSpec, raw: dict[str, str]) -> dict[str, An
         parameters[name] = coerce_value(value, spec.type)
     _check_required(command, parameters)
     return parameters
+
+
+def with_text(command: CommandSpec, arguments: dict[str, Any], text: str) -> dict[str, Any]:
+    if command.text_parameter is None or not text:
+        return arguments
+    return {**arguments, command.text_parameter: text}
 
 
 def validate_arguments(command: CommandSpec, arguments: dict[str, Any]) -> dict[str, Any]:

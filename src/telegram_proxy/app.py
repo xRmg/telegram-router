@@ -14,6 +14,7 @@ from .config import Config, ConfigError
 from .keys import OWNER_CHAT_ID_KEY
 from .llm import ToolRouter
 from .logging_setup import setup_logging
+from .menu import MenuUpdater
 from .outgoing import OutgoingRelay
 from .ratelimit import FixedWindowLimiter
 from .registry import CapabilityRegistry
@@ -62,11 +63,13 @@ async def run(config: Config) -> None:
     router = Router(redis, registry, config, notifier, llm, limiter, logger=logger)
     relay = OutgoingRelay(redis, notifier, registry, config, router, limiter, logger=logger)
     proxy_bot = ProxyBot(bot, config, router, registry, notifier, redis, logger=logger)
+    menu = MenuUpdater(bot, config, registry, notifier, logger=logger)
 
     await registry.start()
     tasks = [
         asyncio.create_task(relay.run(), name="outgoing-relay"),
         asyncio.create_task(proxy_bot.run(), name="telegram-poller"),
+        asyncio.create_task(menu.run(), name="menu-updater"),
     ]
     try:
         await asyncio.gather(*tasks)

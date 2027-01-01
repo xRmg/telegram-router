@@ -31,8 +31,8 @@ def test_general_help_lists_services_with_examples():
     assert "routes commands to registered services" in text
     assert "HA (/ha)" in text
     assert "Time (/time)" in text
-    assert "    /ha lights_on room=living room" in text
-    assert "    /time now" in text
+    assert "    /ha_lights_on room=living room" in text
+    assert "    /time_now" in text
     assert "Tap an example to run it" in text
 
 
@@ -59,8 +59,8 @@ def test_service_help_uses_registered_content():
 
 def test_service_help_shows_clickable_examples():
     text = build_service_help(make_config(), make_registry(make_capability()), "ha")
-    assert "/ha lights_on room=living room" in text
-    assert "/ha lock_door [confirm]" in text
+    assert "/ha_lights_on room=living room" in text
+    assert "/ha_lock_door [confirm]" in text
     assert "Tap an example to run it" in text
 
 
@@ -69,7 +69,7 @@ def test_service_help_falls_back_to_command_name():
         commands=[{"name": "reboot", "description": "Reboot", "usage": None}]
     )
     text = build_service_help(make_config(), make_registry(capability), "ha")
-    assert "/ha reboot" in text
+    assert "/ha_reboot" in text
 
 
 def test_service_help_output_only_service():

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .config import RESERVED_PREFIXES, SCHEMA_VERSION
 
 ParameterType = Literal["string", "number", "boolean"]
-ExtractMode = Literal["model", "span"]
+ExtractMode = Literal["model", "span", "text"]
 _PREFIX_PATTERN = re.compile(r"[a-z0-9_-]+")
 
 
@@ -30,6 +30,12 @@ class ParameterSpec(BaseModel):
             raise ValueError("enum values must be unique")
         return value
 
+    @model_validator(mode="after")
+    def _validate_text(self) -> ParameterSpec:
+        if self.extract == "text" and (self.type != "string" or self.enum is not None):
+            raise ValueError("a text parameter must be a plain string")
+        return self
+
     @property
     def decision_extractable(self) -> bool:
         return self.enum is not None or self.extract == "span"
@@ -50,9 +56,26 @@ class CommandSpec(BaseModel):
             raise ValueError("command name must not be empty")
         return value
 
+    @model_validator(mode="after")
+    def _validate_parameters(self) -> CommandSpec:
+        if sum(spec.extract == "text" for spec in self.parameters.values()) > 1:
+            raise ValueError("a command can have only one text parameter")
+        return self
+
+    @property
+    def text_parameter(self) -> str | None:
+        for name, spec in self.parameters.items():
+            if spec.extract == "text":
+                return name
+        return None
+
+    @property
+    def model_parameters(self) -> dict[str, ParameterSpec]:
+        return {n: spec for n, spec in self.parameters.items() if spec.extract != "text"}
+
     @property
     def decision_routable(self) -> bool:
-        return all(spec.decision_extractable for spec in self.parameters.values())
+        return all(spec.decision_extractable for spec in self.model_parameters.values())
 
 
 class Capability(BaseModel):
@@ -62,6 +85,7 @@ class Capability(BaseModel):
     display_name: str | None = None
     help: str | None = None
     commands: list[CommandSpec] = Field(default_factory=list)
+    answers: bool = False
 
     @field_validator("service_id")
     @classmethod
@@ -91,6 +115,16 @@ class Capability(BaseModel):
                 raise ValueError("parameter name 'confidence' is reserved")
         return self
 
+    def slash_command(self, command: CommandSpec) -> str:
+        return f"/{self.prefix}_{command.name}".replace("-", "_").casefold()
+
+    def example(self, command: CommandSpec) -> str:
+        usage = command.usage or command.name
+        name, _, arguments = usage.partition(" ")
+        if name.casefold() != command.name.casefold():
+            return f"/{self.prefix} {usage}"
+        return f"{self.slash_command(command)} {arguments}".rstrip()
+
     def command_by_name(self, name: str) -> CommandSpec | None:
         wanted = name.casefold()
         for command in self.commands:
@@ -99,10 +133,22 @@ class Capability(BaseModel):
         return None
 
 
+class AnswerPayload(BaseModel):
+    message_id: str
+    value: str | None = None
+    text: str | None = None
+
+
 class CommandMessage(BaseModel):
     request_id: str
     command: str
     parameters: dict[str, Any] = Field(default_factory=dict)
+    answer: AnswerPayload | None = None
+
+
+class Button(BaseModel):
+    label: str = Field(min_length=1, max_length=64)
+    value: str = Field(max_length=200)
 
 
 class OutgoingMessage(BaseModel):
@@ -113,9 +159,15 @@ class OutgoingMessage(BaseModel):
     level: Literal["info", "warning", "critical"] = "info"
     message_id: str | None = None
     expires_at: float | None = None
+    buttons: list[Button] = Field(default_factory=list, max_length=12)
+    expects_text: bool = False
 
     @model_validator(mode="after")
     def _validate_status(self) -> OutgoingMessage:
+        if self.buttons and self.message_id is None:
+            raise ValueError("message_id is required for buttons")
+        if self.expects_text and self.message_id is None:
+            raise ValueError("message_id is required when expecting text")
         if self.request_id is not None and self.status is None:
             raise ValueError("status is required when request_id is present")
         if self.request_id is None and self.status is not None:

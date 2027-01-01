@@ -13,7 +13,7 @@ from .keys import (
     capabilities_key,
     keyspace_expired_channel,
 )
-from .models import Capability
+from .models import Capability, CommandSpec
 
 
 class CapabilityRegistry:
@@ -55,6 +55,15 @@ class CapabilityRegistry:
         if service_id is None:
             return None
         return self._capabilities.get(service_id)
+
+    def by_slash_command(self, token: str) -> tuple[Capability, CommandSpec] | None:
+        wanted = f"/{token}".casefold()
+        for service_id in self._prefix_index.values():
+            capability = self._capabilities[service_id]
+            for command in capability.commands:
+                if capability.slash_command(command) == wanted:
+                    return capability, command
+        return None
 
     def by_ref(self, ref: str) -> Capability | None:
         capability = self.by_prefix(ref.casefold())

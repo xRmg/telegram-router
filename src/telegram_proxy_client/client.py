@@ -8,7 +8,7 @@ import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from redis.asyncio import Redis
@@ -28,7 +28,30 @@ from telegram_proxy.keys import (
     receipt_key,
 )
 
-Handler = Callable[[dict[str, Any]], Awaitable[str | None]]
+
+@dataclass(frozen=True)
+class Button:
+    label: str
+    value: str
+
+
+@dataclass(frozen=True)
+class Reply:
+    text: str
+    buttons: list[Button] = field(default_factory=list)
+    message_id: str | None = None
+    expects_text: bool = False
+
+
+@dataclass(frozen=True)
+class Answer:
+    message_id: str
+    value: str | None = None
+    text: str | None = None
+
+
+Handler = Callable[[dict[str, Any]], Awaitable[str | Reply | None]]
+AnswerHandler = Callable[[Answer], Awaitable[str | Reply | None]]
 
 
 @dataclass(frozen=True)
@@ -87,6 +110,7 @@ class ServiceClient:
         self._capability_ttl = capability_ttl
         self._logger = logger or logging.getLogger(__name__)
         self._commands: dict[str, _RegisteredCommand] = {}
+        self._answer_handler: AnswerHandler | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._pubsub: Any | None = None
 
@@ -117,6 +141,10 @@ class ServiceClient:
 
         return decorator
 
+    def on_answer(self, handler: AnswerHandler) -> AnswerHandler:
+        self._answer_handler = handler
+        return handler
+
     def capability_payload(self) -> dict[str, Any]:
         return {
             "schema_version": SCHEMA_VERSION,
@@ -125,6 +153,7 @@ class ServiceClient:
             "display_name": self._display_name,
             "help": self._help,
             "commands": [registered.spec for registered in self._commands.values()],
+            "answers": self._answer_handler is not None,
         }
 
     async def start(self) -> None:
@@ -162,6 +191,8 @@ class ServiceClient:
         *,
         message_id: str | None = None,
         expires_in: float | None = None,
+        buttons: list[Button] | None = None,
+        expects_text: bool = False,
     ) -> str:
         message_id = message_id or uuid.uuid4().hex
         payload: dict[str, Any] = {
@@ -172,6 +203,10 @@ class ServiceClient:
         }
         if expires_in is not None:
             payload["expires_at"] = time.time() + expires_in
+        if buttons:
+            payload["buttons"] = [asdict(button) for button in buttons]
+        if expects_text:
+            payload["expects_text"] = True
         await self._enqueue(payload)
         return message_id
 
@@ -211,26 +246,40 @@ class ServiceClient:
             request_id = str(data["request_id"])
             name = str(data["command"])
             parameters = dict(data.get("parameters") or {})
+            answer = Answer(**data["answer"]) if data.get("answer") else None
         except (ValueError, KeyError, TypeError):
             self._logger.warning("command_rejected", extra={"raw": raw})
+            return
+        if answer is not None and self._answer_handler is not None:
+            await self._run(request_id, name, self._answer_handler, answer)
             return
         registered = self._commands.get(name)
         if registered is None:
             await self._reply(request_id, "error", f"unknown command '{name}'")
             return
+        await self._run(request_id, name, registered.handler, parameters)
+
+    async def _run(
+        self, request_id: str, name: str, handler: Callable[[Any], Awaitable[Any]], argument: Any
+    ) -> None:
         try:
-            result = await registered.handler(parameters)
-            text = result if result is not None else f"{name} done"
-            await self._reply(request_id, "ok", text)
+            result = await handler(argument)
+            await self._reply(request_id, "ok", result if result is not None else f"{name} done")
         except Exception as exc:
             self._logger.exception("command_failed", extra={"command": name})
             await self._reply(request_id, "error", f"command failed: {type(exc).__name__}: {exc}")
 
-    async def _reply(self, request_id: str, status: str, text: str) -> None:
-        payload = {
+    async def _reply(self, request_id: str, status: str, result: str | Reply) -> None:
+        reply = result if isinstance(result, Reply) else Reply(result)
+        payload: dict[str, Any] = {
             "service_id": self._service_id,
             "request_id": request_id,
             "status": status,
-            "text": text,
+            "text": reply.text,
+            "message_id": reply.message_id or uuid.uuid4().hex,
         }
+        if reply.buttons:
+            payload["buttons"] = [asdict(button) for button in reply.buttons]
+        if reply.expects_text:
+            payload["expects_text"] = True
         await self._enqueue(payload)

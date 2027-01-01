@@ -134,9 +134,9 @@ sequenceDiagram
     end
 
     rect rgb(220, 240, 255)
-    Note over U,S: 🎯 Explicit command path: /time now
+    Note over U,S: 🎯 Explicit command path: /time_now
     end
-    U->>T: /time now
+    U->>T: /time_now
     T->>P: message
     P->>R: capabilities:time live?
     R-->>P: ✓ yes
@@ -251,7 +251,7 @@ one is declared with `enum=[...]` (it picks a canonical value) or
 a parameter that needs transforming — a date to normalise, a number to parse —
 falls to `LLM_MODEL`, as does any extraction reported below
 `STRUCTURED_DECISION_MIN_CONFIDENCE`. Under `decision-only` there is no
-fallback, so those commands reply asking for the explicit `/<prefix> <command>`
+fallback, so those commands reply asking for the explicit `/<prefix>_<command>`
 form instead.
 
 Prefer `enum` where the value set is known: the returned value is canonical,
@@ -271,21 +271,25 @@ chat noise.
 | `/help <service>` | One service's help text |
 | `/capabilities` | Every registered capability in detail |
 | `/configured` | Which models are configured, and which model routes each command |
-| `/ha lights_on room=living room` | Explicit command (parameters as `key=value`) |
+| `/ha_lights_on room=living room` | Explicit command (parameters as `key=value`); `/ha lights_on` works too |
 | `/time` | Runs the service's only command |
 | plain text | LLM-routed free text (needs `LLM_API_KEY`) |
 | forwarded message | Never treated as a command |
 
-Help text shows complete, tappable examples like `/time now` or
-`/ha lights_on room=living room`.
+Help text shows complete examples like `/time_now` or
+`/ha_lights_on room=living room`. Telegram only makes the part up to the first space
+tappable, hence the underscore. Hyphens in a prefix or command name become underscores.
+
+The router keeps the bot's command menu in the owner's chat equal to the registered commands. A list
+set by hand in BotFather only remains visible in other chats.
 
 ## Demo services
 
 `docker compose --profile demo up` additionally runs two example clients:
 
-- `examples/time_service.py` — `/time now`; a minimal command service.
+- `examples/time_service.py` — `/time_now`; a minimal command service.
 - `examples/home_automation.py` — `/ha`; commands, parameters, and a
-  confirmation-gated command (`/ha lock_door`).
+  confirmation-gated command (`/ha_lock_door`).
 - `examples/alert_pusher.py` — an output-only service that pushes alerts
   without a `request_id`.
 
@@ -350,6 +354,34 @@ await client.receipt(message_id)
 
 Services with an older client that still publish to `telegram:outgoing` keep
 working while the router runs. Upgrade the router before the clients.
+
+### Free text, buttons and answers
+
+A parameter with `extract="text"` receives the user's message word for word. No
+model fills it in, so nothing is lost or reworded. A command can have one.
+
+```python
+from telegram_proxy_client import Answer, Button, Parameter, Reply
+
+
+@client.command("ask", parameters={"text": Parameter(required=True, extract="text")})
+async def ask(parameters: dict[str, str]) -> Reply:
+    return Reply("At 08:00 or 20:00?", buttons=[Button("08:00", "8"), Button("20:00", "20")])
+
+
+@client.on_answer
+async def answered(answer: Answer) -> str:
+    return f"Noted: {answer.value or answer.text}"
+```
+
+- `push()` accepts `buttons=` as well. `answer.message_id` tells which message was answered.
+- A button works once and for 7 days. `answer.value` holds its value.
+- When the user replies to a service's message in Telegram, `answer.text` holds the text.
+- With `expects_text=True` on a `Reply` or `push()`, the next plain message is the answer, without
+  using Telegram's reply function. This ends with that answer, a command, a button or after 15 minutes.
+- Anything else the user types is routed as usual.
+- A reply that takes longer than `REPLY_TIMEOUT_SECONDS` still arrives, up to 24 hours later
+  and also after a router restart.
 
 ## Configuration
 

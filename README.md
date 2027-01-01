@@ -274,6 +274,7 @@ chat noise.
 | `/ha lights_on room=living room` | Explicit command (parameters as `key=value`) |
 | `/time` | Runs the service's only command |
 | plain text | LLM-routed free text (needs `LLM_API_KEY`) |
+| forwarded message | Never treated as a command |
 
 Help text shows complete, tappable examples like `/time now` or
 `/ha lights_on room=living room`.
@@ -324,15 +325,40 @@ if __name__ == "__main__":
 ```
 
 The client registers its capabilities on Redis with a heartbeat (30s refresh,
-90s TTL), listens on `cmd:<service_id>` for commands, and publishes replies to
-`telegram:outgoing`. Output-only services call `await client.push(text, level=...)`
+90s TTL), listens on `cmd:<service_id>` for commands, and queues replies in the
+`telegram:outbox` stream. Output-only services call `await client.push(text, level=...)`
 and register no commands.
+
+### Delivery
+
+Messages wait in the `telegram:outbox` stream until Telegram has accepted them.
+They survive a stopped router, a restart, and a Telegram outage; the router
+retries with growing pauses, in order.
+
+```python
+message_id = await client.push("Overview", message_id="agenda-2027-01-04", expires_in=3 * 3600)
+await client.receipt(message_id)
+```
+
+- `receipt()` returns `None` while the message waits, then `delivered`, `expired`,
+  `suppressed` (rate limit) or `failed` (refused by Telegram). Receipts are kept 7 days.
+- A message with the same `message_id` is not sent again once it is delivered.
+- Delivery is at least once: a crash between sending and recording can repeat a message.
+- Redis saves to disk every minute, so a Redis crash can lose the last minute.
+  Services that cannot accept this should repeat a push that has no receipt.
+- Long messages are split at Telegram's limit of 4096 characters.
+
+Services with an older client that still publish to `telegram:outgoing` keep
+working while the router runs. Upgrade the router before the clients.
 
 ## Configuration
 
 See `.env.example` for every variable. Notable: Redis must run with
 `notify-keyspace-events Ex` (the compose file already does) so expired
 capabilities drop out of the router's cache.
+
+Services in another compose project can join the external network `telegram-router`
+and reach Redis as `redis://telegram-redis:6379/0`.
 
 ## Redis security
 

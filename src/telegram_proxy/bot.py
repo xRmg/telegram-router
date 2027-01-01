@@ -6,9 +6,11 @@ from typing import Any
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import (
+    TelegramAPIError,
     TelegramBadRequest,
     TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
     TelegramUnauthorizedError,
 )
 from aiogram.types import (
@@ -22,8 +24,11 @@ from .commands import parse_explicit
 from .config import RESERVED_PREFIXES, Config
 from .help_text import build_configuration_text, build_general_help, build_service_help
 from .keys import LAST_UPDATE_ID_KEY, OWNER_CHAT_ID_KEY
+from .notifier import PermanentDeliveryError, TemporaryDeliveryError, split_text
 from .registry import CapabilityRegistry, resolve_display_name
 from .router import Router
+
+FORWARDED_MESSAGE = "Forwarded messages are not treated as commands."
 
 _CONFIRMATION_OUTCOMES = {
     "dispatched": "Confirmed.",
@@ -47,11 +52,22 @@ class TelegramNotifier:
         self._logger = logger or logging.getLogger(__name__)
 
     async def send(self, text: str, level: str = "info") -> int:
-        message = await self._bot.send_message(
-            chat_id=self.chat_id,
-            text=text,
-            disable_notification=level == "info",
-        )
+        message_id = 0
+        for part in split_text(text):
+            message_id = await self._send(text=part, disable_notification=level == "info")
+        return message_id
+
+    async def _send(self, **arguments: Any) -> int:
+        if self.chat_id is None:
+            raise TemporaryDeliveryError("no owner registered yet", retry_after=5)
+        try:
+            message = await self._bot.send_message(chat_id=self.chat_id, **arguments)
+        except TelegramRetryAfter as exc:
+            raise TemporaryDeliveryError(str(exc), retry_after=exc.retry_after) from exc
+        except (TelegramNetworkError, TelegramServerError) as exc:
+            raise TemporaryDeliveryError(str(exc)) from exc
+        except TelegramAPIError as exc:
+            raise PermanentDeliveryError(str(exc)) from exc
         return message.message_id
 
     async def send_confirmation(self, text: str, confirmation_id: str) -> int:
@@ -65,8 +81,7 @@ class TelegramNotifier:
                 ]
             ]
         )
-        message = await self._bot.send_message(chat_id=self.chat_id, text=text, reply_markup=markup)
-        return message.message_id
+        return await self._send(text=split_text(text)[0], reply_markup=markup)
 
     async def edit(self, message_id: int, text: str) -> None:
         try:
@@ -129,7 +144,7 @@ class ProxyBot:
             except TelegramUnauthorizedError:
                 self._logger.error("telegram_unauthorized")
                 return
-            except TelegramNetworkError as exc:
+            except (TelegramNetworkError, TelegramServerError) as exc:
                 self._logger.warning("telegram_network_error", extra={"error": str(exc)})
                 await asyncio.sleep(2)
                 continue
@@ -159,6 +174,10 @@ class ProxyBot:
         if message.chat.id != self._owner_chat_id:
             self._logger.warning("message_ignored", extra={"chat_id": message.chat.id})
             return
+        if message.forward_origin is not None:
+            self._logger.info("forwarded_message_ignored")
+            await self._notifier.send(FORWARDED_MESSAGE)
+            return
         text = (message.text or "").strip()
         if not text:
             return
@@ -176,6 +195,8 @@ class ProxyBot:
         await self._router.handle_text(text)
 
     async def _handle_learn_mode(self, message: Message) -> None:
+        if message.forward_origin is not None:
+            return
         text = (message.text or "").strip()
         token = self._config.learn_token
         if token and text != token:

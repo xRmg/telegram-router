@@ -10,4 +10,4 @@ else
   echo "user default on >${REDIS_PASSWORD} ~* &* +@all" > "$ACL_FILE"
 fi
 
-exec redis-server --notify-keyspace-events Ex --aclfile "$ACL_FILE"
+exec redis-server --notify-keyspace-events Ex --save 60 1 --aclfile "$ACL_FILE"

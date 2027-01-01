@@ -111,6 +111,8 @@ class OutgoingMessage(BaseModel):
     request_id: str | None = None
     status: Literal["ok", "error"] | None = None
     level: Literal["info", "warning", "critical"] = "info"
+    message_id: str | None = None
+    expires_at: float | None = None
 
     @model_validator(mode="after")
     def _validate_status(self) -> OutgoingMessage:

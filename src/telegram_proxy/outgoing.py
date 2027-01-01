@@ -2,19 +2,32 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from pydantic import ValidationError
+from redis.exceptions import RedisError, ResponseError
 
-from .config import Config
-from .keys import OUTGOING_CHANNEL, notifier_rate_limit_key
+from .config import RECEIPT_TTL_SECONDS, Config
+from .keys import (
+    OUTBOX_GROUP,
+    OUTBOX_MAX_LENGTH,
+    OUTBOX_STREAM,
+    OUTGOING_CHANNEL,
+    notifier_rate_limit_key,
+    receipt_key,
+)
 from .models import OutgoingMessage
-from .notifier import Notifier
+from .notifier import Notifier, PermanentDeliveryError, TemporaryDeliveryError, split_text
 from .ratelimit import FixedWindowLimiter
 from .registry import CapabilityRegistry, resolve_display_name
 from .router import Router
 
 _LEVEL_ORDER = {"info": 0, "warning": 1, "critical": 2}
+_CONSUMER = "router"
+_BLOCK_MILLISECONDS = 2000
+_FIRST_RETRY_SECONDS = 2.0
+_MAX_RETRY_SECONDS = 60.0
 
 
 class OutgoingRelay:
@@ -39,18 +52,51 @@ class OutgoingRelay:
         self._summary_tasks: dict[str, asyncio.Task[None]] = {}
 
     async def run(self) -> None:
+        await self.ensure_group()
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._forward_channel())
+            group.create_task(self._consume_outbox())
+
+    async def ensure_group(self) -> None:
+        try:
+            await self._redis.xgroup_create(OUTBOX_STREAM, OUTBOX_GROUP, id="0", mkstream=True)
+        except ResponseError as exc:
+            if "BUSYGROUP" not in str(exc):
+                raise
+
+    async def _forward_channel(self) -> None:
         pubsub = self._redis.pubsub(ignore_subscribe_messages=True)
         await pubsub.subscribe(OUTGOING_CHANNEL)
         try:
             async for message in pubsub.listen():
-                if message.get("type") != "message":
-                    continue
-                try:
-                    await self.handle(str(message["data"]))
-                except Exception:
-                    self._logger.exception("outgoing_handle_failed")
+                if message.get("type") == "message":
+                    await self._redis.xadd(
+                        OUTBOX_STREAM, {"data": str(message["data"])}, maxlen=OUTBOX_MAX_LENGTH
+                    )
         finally:
             await pubsub.aclose()
+
+    async def _consume_outbox(self) -> None:
+        while await self.process_batch("0"):
+            pass
+        while True:
+            await self.process_batch(">", block=_BLOCK_MILLISECONDS)
+
+    async def process_batch(self, cursor: str, block: int | None = None) -> int:
+        batches = await self._redis.xreadgroup(
+            OUTBOX_GROUP, _CONSUMER, {OUTBOX_STREAM: cursor}, count=10, block=block
+        )
+        entries = [entry for _, found in batches or [] for entry in found]
+        for entry_id, fields in entries:
+            try:
+                await self.handle(str((fields or {}).get("data", "")))
+            except RedisError:
+                raise
+            except Exception:
+                self._logger.exception("outgoing_handle_failed")
+            await self._redis.xack(OUTBOX_STREAM, OUTBOX_GROUP, entry_id)
+            await self._redis.xdel(OUTBOX_STREAM, entry_id)
+        return len(entries)
 
     async def handle(self, raw: str) -> None:
         try:
@@ -58,8 +104,9 @@ class OutgoingRelay:
         except ValidationError as exc:
             self._logger.warning("outgoing_rejected", extra={"error": str(exc)})
             return
-        name = resolve_display_name(message.service_id, self._config, self._registry)
-        text = f"{name}: {message.text}"
+        if await self._already_delivered(message):
+            self._logger.info("outgoing_duplicate", extra={"service_id": message.service_id})
+            return
         if message.request_id is not None:
             resolved = await self._router.resolve_reply(message)
             if not resolved:
@@ -68,20 +115,65 @@ class OutgoingRelay:
                     extra={"service_id": message.service_id, "request_id": message.request_id},
                 )
                 return
-            await self._notifier.send(text, level=message.level)
+        elif not await self._limiter.hit(
+            notifier_rate_limit_key(message.service_id),
+            self._config.notifier_rate_limit_per_minute,
+        ):
+            self._record_overflow(message.service_id, message.level)
+            await self._finish(message, "suppressed")
             return
-        key = notifier_rate_limit_key(message.service_id)
-        if await self._limiter.hit(key, self._config.notifier_rate_limit_per_minute):
-            await self._notifier.send(text, level=message.level)
-            self._logger.info(
-                "push_relayed", extra={"service_id": message.service_id, "level": message.level}
+        await self._finish(message, await self._deliver(message))
+
+    async def _already_delivered(self, message: OutgoingMessage) -> bool:
+        if message.message_id is None:
+            return False
+        key = receipt_key(message.service_id, message.message_id)
+        return await self._redis.get(key) == "delivered"
+
+    async def _finish(self, message: OutgoingMessage, outcome: str) -> None:
+        if message.message_id is not None:
+            await self._redis.set(
+                receipt_key(message.service_id, message.message_id),
+                outcome,
+                ex=RECEIPT_TTL_SECONDS,
             )
-            return
-        self._record_overflow(message.service_id, message.level)
         self._logger.info(
-            "push_suppressed",
-            extra={"service_id": message.service_id, "level": message.level},
+            "outgoing_finished",
+            extra={"service_id": message.service_id, "level": message.level, "outcome": outcome},
         )
+
+    async def _deliver(self, message: OutgoingMessage) -> str:
+        name = resolve_display_name(message.service_id, self._config, self._registry)
+        parts = split_text(f"{name}: {message.text}")
+        sent = 0
+        delay = _FIRST_RETRY_SECONDS
+        while sent < len(parts):
+            if sent == 0 and message.expires_at is not None and time.time() > message.expires_at:
+                return "expired"
+            try:
+                await self._notifier.send(parts[sent], level=message.level)
+            except TemporaryDeliveryError as exc:
+                wait = delay if exc.retry_after is None else exc.retry_after
+                self._logger.warning(
+                    "outgoing_retry",
+                    extra={
+                        "service_id": message.service_id,
+                        "error": str(exc),
+                        "wait_seconds": wait,
+                    },
+                )
+                await asyncio.sleep(wait)
+                delay = min(delay * 2, _MAX_RETRY_SECONDS)
+            except PermanentDeliveryError as exc:
+                self._logger.error(
+                    "outgoing_refused",
+                    extra={"service_id": message.service_id, "error": str(exc)},
+                )
+                return "failed"
+            else:
+                sent += 1
+                delay = _FIRST_RETRY_SECONDS
+        return "delivered"
 
     def _record_overflow(self, service_id: str, level: str) -> None:
         count, current = self._overflow.get(service_id, (0, "info"))

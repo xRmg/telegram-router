@@ -7,6 +7,10 @@ LAST_UPDATE_ID_KEY = "telegram:last_update_id"
 OWNER_CHAT_ID_KEY = "telegram:owner_chat_id"
 COMMAND_CHANNEL_PREFIX = "cmd:"
 OUTGOING_CHANNEL = "telegram:outgoing"
+OUTBOX_STREAM = "telegram:outbox"
+OUTBOX_GROUP = "router"
+OUTBOX_MAX_LENGTH = 10_000
+RECEIPT_KEY_PREFIX = "receipt:"
 LLM_RATE_LIMIT_KEY = "ratelimit:llm"
 NOTIFIER_RATE_LIMIT_PREFIX = "ratelimit:notify:"
 
@@ -21,6 +25,10 @@ def pending_key(confirmation_id: str) -> str:
 
 def command_channel(service_id: str) -> str:
     return f"{COMMAND_CHANNEL_PREFIX}{service_id}"
+
+
+def receipt_key(service_id: str, message_id: str) -> str:
+    return f"{RECEIPT_KEY_PREFIX}{service_id}:{message_id}"
 
 
 def notifier_rate_limit_key(service_id: str) -> str:

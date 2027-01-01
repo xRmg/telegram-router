@@ -219,6 +219,12 @@ class ProxyBot:
             and await self._router.handle_answer_text(replied_to.message_id, text)
         ):
             return
+        if (
+            explicit is None
+            and replied_to is None
+            and await self._router.handle_expected_text(text)
+        ):
+            return
         await self._router.handle_text(text)
 
     async def _handle_learn_mode(self, message: Message) -> None:

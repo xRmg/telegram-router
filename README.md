@@ -377,6 +377,8 @@ async def answered(answer: Answer) -> str:
 - `push()` accepts `buttons=` as well. `answer.message_id` tells which message was answered.
 - A button works once and for 7 days. `answer.value` holds its value.
 - When the user replies to a service's message in Telegram, `answer.text` holds the text.
+- With `expects_text=True` on a `Reply` or `push()`, the next plain message is the answer, without
+  using Telegram's reply function. This ends with that answer, a command, a button or after 15 minutes.
 - Anything else the user types is routed as usual.
 - A reply that takes longer than `REPLY_TIMEOUT_SECONDS` still arrives, up to 24 hours later
   and also after a router restart.

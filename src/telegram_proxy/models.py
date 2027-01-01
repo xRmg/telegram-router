@@ -160,11 +160,14 @@ class OutgoingMessage(BaseModel):
     message_id: str | None = None
     expires_at: float | None = None
     buttons: list[Button] = Field(default_factory=list, max_length=12)
+    expects_text: bool = False
 
     @model_validator(mode="after")
     def _validate_status(self) -> OutgoingMessage:
         if self.buttons and self.message_id is None:
             raise ValueError("message_id is required for buttons")
+        if self.expects_text and self.message_id is None:
+            raise ValueError("message_id is required when expecting text")
         if self.request_id is not None and self.status is None:
             raise ValueError("status is required when request_id is present")
         if self.request_id is None and self.status is not None:

@@ -11,6 +11,7 @@ from .commands import CommandParseError, ExplicitCommand, parse_command, parse_e
 from .config import PENDING_CONFIRMATION_TTL_SECONDS, REQUEST_TTL_SECONDS, Config
 from .help_text import build_service_help
 from .keys import (
+    EXPECTED_TEXT_KEY,
     LLM_RATE_LIMIT_KEY,
     buttons_key,
     command_channel,
@@ -105,6 +106,7 @@ class Router:
     async def handle_text(self, text: str) -> None:
         explicit = parse_explicit(text)
         if explicit is not None:
+            await self._redis.delete(EXPECTED_TEXT_KEY)
             await self._handle_explicit(explicit)
         else:
             await self._handle_free_text(text)
@@ -155,10 +157,18 @@ class Router:
         if not await self._send_answer(service_id, answer):
             await self._redis.set(buttons_key(token), raw, ex=REQUEST_TTL_SECONDS)
             return ButtonOutcome(f"{self._name(service_id)} is not available right now.")
+        await self._redis.delete(EXPECTED_TEXT_KEY)
         return ButtonOutcome(label, chosen=label, closed=True)
 
     async def handle_answer_text(self, telegram_message_id: int, text: str) -> bool:
-        raw = await self._redis.get(sent_key(telegram_message_id))
+        return await self._answer_with_text(
+            await self._redis.get(sent_key(telegram_message_id)), text
+        )
+
+    async def handle_expected_text(self, text: str) -> bool:
+        return await self._answer_with_text(await self._redis.get(EXPECTED_TEXT_KEY), text)
+
+    async def _answer_with_text(self, raw: str | None, text: str) -> bool:
         try:
             data = json.loads(raw or "")
             service_id, message_id = str(data["service_id"]), str(data["message_id"])
@@ -172,6 +182,8 @@ class Router:
             service_id, answer
         ):
             await self._notifier.send(f"{self._name(service_id)} is not available right now.")
+            return True
+        await self._redis.delete(EXPECTED_TEXT_KEY)
         return True
 
     async def _accepts_answers(self, service_id: str) -> bool:

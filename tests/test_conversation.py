@@ -175,6 +175,40 @@ async def test_typed_reply_goes_to_the_service_that_asked(setup):
     assert setup.published[0][1]["answer"] == {"message_id": "q1", "text": "liever 21:00"}
 
 
+async def test_plain_message_answers_a_question_that_expects_text(setup):
+    await setup.question(expects_text=True)
+    await setup.type("liever 21:00")
+    assert setup.published[0][1]["answer"] == {"message_id": "q1", "text": "liever 21:00"}
+    await setup.type("en nu iets anders")
+    assert len(setup.published) == 1
+
+
+async def test_plain_message_is_not_an_answer_without_that_wish(setup):
+    await setup.question()
+    await setup.type("liever 21:00")
+    assert setup.published == []
+
+
+async def test_command_or_button_ends_the_wait_for_text(setup):
+    buttons = await setup.question(expects_text=True)
+    await setup.press(buttons[0][1])
+    await setup.type("hello")
+    await setup.question(message_id="q2", expects_text=True)
+    await setup.type("/pigeon_ask iets")
+    await setup.type("hello")
+    assert [m["command"] for _, m in setup.published] == ["answer", "ask"]
+
+
+async def test_expected_text_can_be_sent_again_when_the_service_was_away(setup):
+    await setup.question(expects_text=True)
+    setup.receivers = 0
+    await setup.type("liever 21:00")
+    assert "not available" in setup.notifier.sent[-1][0]
+    setup.receivers = 1
+    await setup.type("liever 21:00")
+    assert setup.published[-1][1]["answer"]["text"] == "liever 21:00"
+
+
 async def test_typed_reply_to_something_else_is_routed_as_usual(setup):
     await setup.type("hello", replied_to=99)
     assert setup.published == []

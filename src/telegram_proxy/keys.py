@@ -14,6 +14,7 @@ RECEIPT_KEY_PREFIX = "receipt:"
 REQUEST_KEY_PREFIX = "request:"
 BUTTONS_KEY_PREFIX = "buttons:"
 SENT_KEY_PREFIX = "sent:"
+EXPECTED_TEXT_KEY = "telegram:expected_text"
 LLM_RATE_LIMIT_KEY = "ratelimit:llm"
 NOTIFIER_RATE_LIMIT_PREFIX = "ratelimit:notify:"
 

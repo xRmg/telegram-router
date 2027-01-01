@@ -40,6 +40,7 @@ class Reply:
     text: str
     buttons: list[Button] = field(default_factory=list)
     message_id: str | None = None
+    expects_text: bool = False
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,7 @@ class ServiceClient:
         message_id: str | None = None,
         expires_in: float | None = None,
         buttons: list[Button] | None = None,
+        expects_text: bool = False,
     ) -> str:
         message_id = message_id or uuid.uuid4().hex
         payload: dict[str, Any] = {
@@ -203,6 +205,8 @@ class ServiceClient:
             payload["expires_at"] = time.time() + expires_in
         if buttons:
             payload["buttons"] = [asdict(button) for button in buttons]
+        if expects_text:
+            payload["expects_text"] = True
         await self._enqueue(payload)
         return message_id
 
@@ -276,4 +280,6 @@ class ServiceClient:
         }
         if reply.buttons:
             payload["buttons"] = [asdict(button) for button in reply.buttons]
+        if reply.expects_text:
+            payload["expects_text"] = True
         await self._enqueue(payload)

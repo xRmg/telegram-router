@@ -10,8 +10,14 @@ from typing import Any
 from pydantic import ValidationError
 from redis.exceptions import RedisError, ResponseError
 
-from .config import ANSWER_TTL_SECONDS, RECEIPT_TTL_SECONDS, Config
+from .config import (
+    ANSWER_TTL_SECONDS,
+    EXPECTED_TEXT_TTL_SECONDS,
+    RECEIPT_TTL_SECONDS,
+    Config,
+)
 from .keys import (
+    EXPECTED_TEXT_KEY,
     OUTBOX_GROUP,
     OUTBOX_MAX_LENGTH,
     OUTBOX_STREAM,
@@ -208,6 +214,10 @@ class OutgoingRelay:
         await self._redis.set(
             sent_key(telegram_message_id), json.dumps(data), ex=ANSWER_TTL_SECONDS
         )
+        if message.expects_text:
+            await self._redis.set(
+                EXPECTED_TEXT_KEY, json.dumps(data), ex=EXPECTED_TEXT_TTL_SECONDS
+            )
 
     def _record_overflow(self, service_id: str, level: str) -> None:
         count, current = self._overflow.get(service_id, (0, "info"))

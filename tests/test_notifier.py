@@ -82,6 +82,7 @@ async def test_forwarded_message_is_never_a_command(redis, forwarded):
         SimpleNamespace(
             chat=SimpleNamespace(id=42),
             text="/ha lock_door",
+            reply_to_message=None,
             forward_origin=SimpleNamespace(type="user") if forwarded else None,
         )
     )

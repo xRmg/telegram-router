@@ -61,8 +61,10 @@ class FakeNotifier:
         self.confirmations: list[tuple[str, str]] = []
         self.edits: list[tuple[int, str]] = []
         self.answers: list[tuple[str, str | None]] = []
+        self.buttons: list[tuple[str, str]] = []
 
-    async def send(self, text: str, level: str = "info") -> int:
+    async def send(self, text: str, level: str = "info", buttons=None) -> int:
+        self.buttons = buttons or []
         self.sent.append((text, level))
         return len(self.sent)
 

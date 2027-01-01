@@ -351,6 +351,32 @@ await client.receipt(message_id)
 Services with an older client that still publish to `telegram:outgoing` keep
 working while the router runs. Upgrade the router before the clients.
 
+### Free text, buttons and answers
+
+A parameter with `extract="text"` receives the user's message word for word. No
+model fills it in, so nothing is lost or reworded. A command can have one.
+
+```python
+from telegram_proxy_client import Answer, Button, Parameter, Reply
+
+
+@client.command("ask", parameters={"text": Parameter(required=True, extract="text")})
+async def ask(parameters: dict[str, str]) -> Reply:
+    return Reply("At 08:00 or 20:00?", buttons=[Button("08:00", "8"), Button("20:00", "20")])
+
+
+@client.on_answer
+async def answered(answer: Answer) -> str:
+    return f"Noted: {answer.value or answer.text}"
+```
+
+- `push()` accepts `buttons=` as well. `answer.message_id` tells which message was answered.
+- A button works once and for 7 days. `answer.value` holds its value.
+- When the user replies to a service's message in Telegram, `answer.text` holds the text.
+- Anything else the user types is routed as usual.
+- A reply that takes longer than `REPLY_TIMEOUT_SECONDS` still arrives, up to 24 hours later
+  and also after a router restart.
+
 ## Configuration
 
 See `.env.example` for every variable. Notable: Redis must run with

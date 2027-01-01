@@ -40,6 +40,18 @@ _CONFIRMATION_OUTCOMES = {
 }
 
 
+def _keyboard(buttons: list[tuple[str, str]]) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for label, data in buttons:
+        button = InlineKeyboardButton(text=label, callback_data=data)
+        fits = rows and len(rows[-1]) < 3 and all(len(b.text) <= 12 for b in [*rows[-1], button])
+        if fits:
+            rows[-1].append(button)
+        else:
+            rows.append([button])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 class TelegramNotifier:
     def __init__(
         self,
@@ -51,10 +63,18 @@ class TelegramNotifier:
         self.chat_id = chat_id
         self._logger = logger or logging.getLogger(__name__)
 
-    async def send(self, text: str, level: str = "info") -> int:
+    async def send(
+        self, text: str, level: str = "info", buttons: list[tuple[str, str]] | None = None
+    ) -> int:
         message_id = 0
-        for part in split_text(text):
-            message_id = await self._send(text=part, disable_notification=level == "info")
+        parts = split_text(text)
+        for number, part in enumerate(parts, start=1):
+            extra: dict[str, Any] = {}
+            if buttons and number == len(parts):
+                extra["reply_markup"] = _keyboard(buttons)
+            message_id = await self._send(
+                text=part, disable_notification=level == "info", **extra
+            )
         return message_id
 
     async def _send(self, **arguments: Any) -> int:
@@ -192,6 +212,13 @@ class ProxyBot:
             else:
                 await self._notifier.send(self._capabilities_text())
             return
+        replied_to = message.reply_to_message
+        if (
+            explicit is None
+            and replied_to is not None
+            and await self._router.handle_answer_text(replied_to.message_id, text)
+        ):
+            return
         await self._router.handle_text(text)
 
     async def _handle_learn_mode(self, message: Message) -> None:
@@ -226,6 +253,14 @@ class ProxyBot:
             await self._notifier.answer_callback(callback.id)
             return
         parts = (callback.data or "").split(":", 2)
+        if len(parts) == 3 and parts[0] == "answer":
+            outcome = await self._router.handle_button(parts[1], parts[2])
+            await self._notifier.answer_callback(callback.id, outcome.notice)
+            if outcome.closed:
+                original = message.text or ""
+                text = f"{original}\n→ {outcome.chosen}" if outcome.chosen else original
+                await self._notifier.edit(message.message_id, split_text(text)[0] or "-")
+            return
         if len(parts) != 3 or parts[0] != "confirm":
             await self._notifier.answer_callback(callback.id)
             return

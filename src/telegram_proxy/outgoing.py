@@ -1,21 +1,25 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import secrets
 import time
 from typing import Any
 
 from pydantic import ValidationError
 from redis.exceptions import RedisError, ResponseError
 
-from .config import RECEIPT_TTL_SECONDS, Config
+from .config import ANSWER_TTL_SECONDS, RECEIPT_TTL_SECONDS, Config
 from .keys import (
     OUTBOX_GROUP,
     OUTBOX_MAX_LENGTH,
     OUTBOX_STREAM,
     OUTGOING_CHANNEL,
+    buttons_key,
     notifier_rate_limit_key,
     receipt_key,
+    sent_key,
 )
 from .models import OutgoingMessage
 from .notifier import Notifier, PermanentDeliveryError, TemporaryDeliveryError, split_text
@@ -145,13 +149,19 @@ class OutgoingRelay:
     async def _deliver(self, message: OutgoingMessage) -> str:
         name = resolve_display_name(message.service_id, self._config, self._registry)
         parts = split_text(f"{name}: {message.text}")
+        buttons = await self._store_buttons(message)
         sent = 0
         delay = _FIRST_RETRY_SECONDS
         while sent < len(parts):
             if sent == 0 and message.expires_at is not None and time.time() > message.expires_at:
                 return "expired"
             try:
-                await self._notifier.send(parts[sent], level=message.level)
+                if sent == len(parts) - 1 and buttons:
+                    number = await self._notifier.send(
+                        parts[sent], level=message.level, buttons=buttons
+                    )
+                else:
+                    number = await self._notifier.send(parts[sent], level=message.level)
             except TemporaryDeliveryError as exc:
                 wait = delay if exc.retry_after is None else exc.retry_after
                 self._logger.warning(
@@ -171,9 +181,33 @@ class OutgoingRelay:
                 )
                 return "failed"
             else:
+                await self._remember(message, number)
                 sent += 1
                 delay = _FIRST_RETRY_SECONDS
         return "delivered"
+
+    async def _store_buttons(self, message: OutgoingMessage) -> list[tuple[str, str]]:
+        if not message.buttons:
+            return []
+        token = secrets.token_hex(8)
+        data = {
+            "service_id": message.service_id,
+            "message_id": message.message_id,
+            "buttons": [button.model_dump() for button in message.buttons],
+        }
+        await self._redis.set(buttons_key(token), json.dumps(data), ex=ANSWER_TTL_SECONDS)
+        return [
+            (button.label, f"answer:{token}:{index}")
+            for index, button in enumerate(message.buttons)
+        ]
+
+    async def _remember(self, message: OutgoingMessage, telegram_message_id: int) -> None:
+        if message.message_id is None:
+            return
+        data = {"service_id": message.service_id, "message_id": message.message_id}
+        await self._redis.set(
+            sent_key(telegram_message_id), json.dumps(data), ex=ANSWER_TTL_SECONDS
+        )
 
     def _record_overflow(self, service_id: str, level: str) -> None:
         count, current = self._overflow.get(service_id, (0, "info"))

@@ -109,6 +109,7 @@ async def test_handle_command_ok_reply(redis):
         json.dumps({"request_id": "a1b2c3", "command": "lights_on", "parameters": {"room": "x"}})
     )
     [reply] = await queued(redis)
+    assert reply.pop("message_id")
     assert reply == {
         "service_id": "home-automation",
         "request_id": "a1b2c3",

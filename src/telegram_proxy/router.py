@@ -8,11 +8,18 @@ from dataclasses import dataclass
 from typing import Any
 
 from .commands import CommandParseError, ExplicitCommand, parse_command, parse_explicit
-from .config import PENDING_CONFIRMATION_TTL_SECONDS, Config
+from .config import PENDING_CONFIRMATION_TTL_SECONDS, REQUEST_TTL_SECONDS, Config
 from .help_text import build_service_help
-from .keys import LLM_RATE_LIMIT_KEY, command_channel, pending_key
+from .keys import (
+    LLM_RATE_LIMIT_KEY,
+    buttons_key,
+    command_channel,
+    pending_key,
+    request_key,
+    sent_key,
+)
 from .llm import RouteOutcome, ToolRouter
-from .models import CommandMessage, OutgoingMessage
+from .models import AnswerPayload, CommandMessage, OutgoingMessage
 from .notifier import Notifier
 from .ratelimit import FixedWindowLimiter
 from .registry import CapabilityRegistry, resolve_display_name
@@ -38,6 +45,13 @@ class _PendingReply:
     timeout_task: asyncio.Task[None]
 
 
+@dataclass(frozen=True)
+class ButtonOutcome:
+    notice: str
+    chosen: str | None = None
+    closed: bool = False
+
+
 def _verbose_trace(outcome: RouteOutcome) -> str:
     if not outcome.steps:
         return "Routing trace: no model calls."
@@ -61,7 +75,7 @@ def _verbose_trace(outcome: RouteOutcome) -> str:
 
 
 def new_request_id() -> str:
-    return secrets.token_hex(3)
+    return secrets.token_hex(8)
 
 
 def new_confirmation_id() -> str:
@@ -123,28 +137,91 @@ class Router:
             confirmed=True,
         )
 
-    async def resolve_reply(self, message: OutgoingMessage) -> bool:
-        pending = self._pending.pop(message.request_id, None)
-        if pending is None:
+    async def handle_button(self, token: str, index: str) -> ButtonOutcome:
+        raw = await self._redis.get(buttons_key(token))
+        try:
+            data = json.loads(raw or "")
+            service_id = str(data["service_id"])
+            message_id = str(data["message_id"])
+            button = data["buttons"][int(index)]
+            label, value = str(button["label"]), str(button["value"])
+        except (ValueError, KeyError, TypeError, IndexError):
+            return ButtonOutcome("These buttons are no longer active.", closed=True)
+        if not await self._accepts_answers(service_id):
+            return ButtonOutcome(f"{self._name(service_id)} is not available right now.")
+        if await self._redis.delete(buttons_key(token)) == 0:
+            return ButtonOutcome("Already answered.", closed=True)
+        answer = AnswerPayload(message_id=message_id, value=value)
+        if not await self._send_answer(service_id, answer):
+            await self._redis.set(buttons_key(token), raw, ex=REQUEST_TTL_SECONDS)
+            return ButtonOutcome(f"{self._name(service_id)} is not available right now.")
+        return ButtonOutcome(label, chosen=label, closed=True)
+
+    async def handle_answer_text(self, telegram_message_id: int, text: str) -> bool:
+        raw = await self._redis.get(sent_key(telegram_message_id))
+        try:
+            data = json.loads(raw or "")
+            service_id, message_id = str(data["service_id"]), str(data["message_id"])
+        except (ValueError, KeyError, TypeError):
             return False
-        pending.timeout_task.cancel()
-        if message.service_id != pending.service_id:
+        capability = self._registry.get(service_id)
+        if capability is not None and not capability.answers:
+            return False
+        answer = AnswerPayload(message_id=message_id, text=text)
+        if not await self._accepts_answers(service_id) or not await self._send_answer(
+            service_id, answer
+        ):
+            await self._notifier.send(f"{self._name(service_id)} is not available right now.")
+        return True
+
+    async def _accepts_answers(self, service_id: str) -> bool:
+        capability = self._registry.get(service_id)
+        return (
+            capability is not None
+            and capability.answers
+            and await self._registry.is_live(service_id)
+        )
+
+    async def _send_answer(self, service_id: str, answer: AnswerPayload) -> bool:
+        message = CommandMessage(request_id=new_request_id(), command="answer", answer=answer)
+        sent = await self._send(service_id, message, confidence=None, origin="answer")
+        self._log(
+            message.request_id,
+            service_id,
+            "answer",
+            None,
+            "answer",
+            "dispatched" if sent else "service_unavailable",
+        )
+        return sent
+
+    async def resolve_reply(self, message: OutgoingMessage) -> bool:
+        raw = await self._redis.get(request_key(message.request_id))
+        if raw is None:
+            return False
+        request = json.loads(raw)
+        if request["service_id"] != message.service_id:
             self._logger.warning(
                 "reply_service_mismatch",
                 extra={
                     "request_id": message.request_id,
-                    "expected_service_id": pending.service_id,
+                    "expected_service_id": request["service_id"],
                     "actual_service_id": message.service_id,
                 },
             )
+            return False
+        await self._redis.delete(request_key(message.request_id))
+        pending = self._pending.pop(message.request_id, None)
+        if pending is not None:
+            pending.timeout_task.cancel()
         outcome = "replied" if message.status == "ok" else "reply_error"
         self._log(
             message.request_id,
-            pending.service_id,
-            pending.command,
-            pending.confidence,
-            pending.origin,
-            outcome,
+            message.service_id,
+            request["command"],
+            request["confidence"],
+            request["origin"],
+            outcome if pending is not None else f"late_{outcome}",
         )
         return True
 
@@ -306,27 +383,52 @@ class Router:
                 sensitive,
             )
             return "confirmation_requested"
-        await self._publish(service_id, request_id, command.name, parameters)
-        timeout_task = asyncio.create_task(self._reply_timeout(request_id))
-        self._pending[request_id] = _PendingReply(
-            service_id=service_id,
-            command=command.name,
-            confidence=confidence,
-            origin=origin,
-            timeout_task=timeout_task,
+        message = CommandMessage(
+            request_id=request_id, command=command.name, parameters=parameters
         )
+        if not await self._send(service_id, message, confidence, origin):
+            await self._notifier.send(f"{self._name(service_id)} is not available right now.")
+            self._log(
+                request_id,
+                service_id,
+                command.name,
+                confidence,
+                origin,
+                "service_unavailable",
+                sensitive,
+            )
+            return "service_unavailable"
         self._log(request_id, service_id, command.name, confidence, origin, "dispatched", sensitive)
         return "dispatched"
 
-    async def _publish(
-        self,
-        service_id: str,
-        request_id: str,
-        command: str,
-        parameters: dict[str, Any],
-    ) -> None:
-        message = CommandMessage(request_id=request_id, command=command, parameters=parameters)
-        await self._redis.publish(command_channel(service_id), message.model_dump_json())
+    async def _send(
+        self, service_id: str, message: CommandMessage, confidence: float | None, origin: str
+    ) -> bool:
+        request_id = message.request_id
+        request = {
+            "service_id": service_id,
+            "command": message.command,
+            "confidence": confidence,
+            "origin": origin,
+        }
+        await self._redis.set(request_key(request_id), json.dumps(request), ex=REQUEST_TTL_SECONDS)
+        self._pending[request_id] = _PendingReply(
+            service_id=service_id,
+            command=message.command,
+            confidence=confidence,
+            origin=origin,
+            timeout_task=asyncio.create_task(self._reply_timeout(request_id)),
+        )
+        receivers = await self._redis.publish(
+            command_channel(service_id), message.model_dump_json(exclude_none=True)
+        )
+        if receivers:
+            return True
+        pending = self._pending.pop(request_id, None)
+        if pending is not None:
+            pending.timeout_task.cancel()
+        await self._redis.delete(request_key(request_id))
+        return False
 
     async def _reply_timeout(self, request_id: str) -> None:
         try:
@@ -337,8 +439,8 @@ class Router:
         if pending is None:
             return
         await self._notifier.send(
-            f"{self._name(pending.service_id)}: no reply within "
-            f"{self._config.reply_timeout_seconds:g}s."
+            f"{self._name(pending.service_id)}: no reply yet after "
+            f"{self._config.reply_timeout_seconds:g}s. It will follow if it still arrives."
         )
         self._log(
             request_id,

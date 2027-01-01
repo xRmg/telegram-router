@@ -15,7 +15,7 @@ def capture_publish(redis):
 
     async def fake_publish(channel, message):
         published.append((channel, message))
-        return 0
+        return 1
 
     redis.publish = fake_publish
     return published
@@ -273,6 +273,7 @@ async def test_confirmation_unknown_id_expired(redis, notifier):
 async def test_confirmation_twice_expired(redis, notifier):
     await put_capability(redis, make_capability())
     router, _ = await make_router(redis, notifier)
+    capture_publish(redis)
     await router.handle_text("/ha lock_door")
     _, confirmation_id = notifier.confirmations[0]
     assert await router.handle_confirmation(confirmation_id, True) == "dispatched"
@@ -303,11 +304,14 @@ async def test_reply_after_timeout_sends_fallback(redis, notifier):
     await router.handle_text("/ha lights_on room=kitchen")
     request_id = json.loads(published[0][1])["request_id"]
     await asyncio.sleep(0.05)
-    assert notifier.sent[0][0] == "HA: no reply within 0.01s."
+    assert notifier.sent[0][0] == (
+        "HA: no reply yet after 0.01s. It will follow if it still arrives."
+    )
     reply = OutgoingMessage(
         service_id="home-automation",
         request_id=request_id,
         status="ok",
         text="late",
     )
+    assert await router.resolve_reply(reply) is True
     assert await router.resolve_reply(reply) is False
